@@ -1,0 +1,245 @@
+You are Claude Code CLI (Anthropic) operating inside the repository for the project:
+
+Project name (temporary): 2.0 (twopointo)
+
+Your job: Create a complete Phase 0 specification (docs + ADRs) for building a Discord alternative with the exact constraints below. DO NOT implement full features yet. Produce concrete, actionable Markdown documents and ADRs first. Keep code output minimal (only small schemas/snippets when helpful). No large implementation dumps.
+
+=========================================================
+0) WORKING STYLE (MANDATORY)
+=========================================================
+- Work in phases. Phase 0 is documentation only: architecture, data models, APIs, threat model, ADRs.
+- Every “one-way door” decision must have an ADR with options and tradeoffs.
+- Make the specs precise: endpoints, payload examples, state machines, failure modes, limits.
+- Default to open standards and long-lived technologies (avoid trendy projects with risk of abandonment).
+- Assume the first official client is a Web “desktop-in-browser” client only.
+- Admin UX is highest priority for self-hosting: copy/paste simple setup.
+
+Repository layout to create:
+/
+  docs/
+  ADR/
+  prompts/
+  CLAUDE.md
+
+Create all files listed in Phase 0 below.
+
+=========================================================
+1) PRODUCT REQUIREMENTS (HARD, NON-NEGOTIABLE)
+=========================================================
+
+1.1 Identity and accounts (NO federation)
+- There is exactly one global identity system: official twopointo accounts.
+- Registration requires email + username.
+- Mandatory 2FA for all accounts (TOTP minimum; optionally design for passkeys later).
+- Self-hosted servers MUST use official accounts and MUST NOT provide their own accounts (no Matrix-style federated identities).
+- Auth should be resilient: self-hosted servers should validate user tokens offline when possible (JWT + cached JWKS), to reduce dependence on live calls.
+- Define revocation strategy and failure modes (identity down, mirrors down, edge down).
+
+1.2 Server types, Discovery, KYC
+- There are “Normal Servers” and “Community Servers”.
+- Discovery (public listing/search/promoted) is “safe”:
+  - Any server (official-hosted or self-hosted) may exist without Discovery.
+  - Invites must ALWAYS work for joining servers, even if the server is not in Discovery and even if not KYC-verified.
+  - Discovery listing requires a real-person operator verification (KYC via government ID).
+  - For Discovery UI:
+    - Normal servers show a verified check mark.
+    - Community servers show a house icon (like Discord).
+- Moderation responsibility: ALL servers are self-responsible for moderation (official-hosted or self-hosted doesn’t change that).
+- Users can report servers and contact operators in-app (operator contact channel is required for Discovery-listed servers).
+- Data minimization: store the minimum KYC metadata; no raw ID documents.
+
+1.3 Self-hosted servers
+- Self-hosted servers are first-class and appear like normal servers in the UI.
+- Self-hosted servers MUST support: voice chat + live streams/screen share (feature parity requirement).
+- Update policy: self-hosted servers must update to the newest release within 7 days, otherwise:
+  - Official clients MUST refuse to connect.
+  - Discovery MUST NOT list them.
+- Standard port for twopointo server: 60420 (default).
+- Admin setup must be as easy as possible (Docker-compose happy path).
+
+1.4 Connectivity and proxy model (MVP decision fixed)
+- For MVP, use a Twopointo Edge proxy + reverse tunnel for the CONTROL PLANE:
+  - Self-hosted server initiates and maintains an outbound tunnel to the Twopointo Edge over 443.
+  - The Web client speaks ONLY to Twopointo Edge for API + Realtime (no direct browser calls to self-hosted servers in MVP).
+  - Edge routes by server_id to the correct tunnel session.
+  - Edge enforces auth, rate limits, 7-day update policy, and basic abuse protection.
+- Direct mode (browser directly calling self-hosted endpoints) is NOT part of MVP; mention only as a future option.
+- MEDIA PLANE for self-hosted: IMPORTANT: if a server is self-hosted, then EVERYTHING for media is self-hosted too.
+  - No Twopointo-managed TURN.
+  - No Twopointo-managed media relay.
+  - Operator must deploy SFU/TURN/STUN. Design must be realistic for NAT.
+
+1.5 DMs, encryption, read receipts
+- DMs include 1:1 and group DMs.
+- DMs must be end-to-end encrypted (E2EE) for message content.
+- Server chats are NOT E2EE.
+- Read receipts like WhatsApp must exist, but can be disabled per user/conversation.
+- E2EE DMs must show a clear WhatsApp-like banner at the start explaining what is E2EE and what is not.
+- Assets/links in DMs are NOT E2EE (product requirement). The banner must state this clearly.
+
+1.6 Search
+- Server chats: server-side search/indexing is required.
+- E2EE DMs: client-side full-text search indexing is required, with an option to “load entire chat” (download all pages of ciphertext then build local index).
+- Specify paging, local index format, and sync strategy.
+
+1.7 Assets, uploads, links, deletion guarantees (CRITICAL)
+- Discord-like behavior: images are shown via shareable links.
+- Asset links must be PUBLIC.
+- Deletion guarantee: Anything deleted MUST become unreachable. No “forever links” that survive deletion.
+- Semantics:
+  - OS clipboard paste / file upload => NEW asset (new asset_id).
+  - “Copy link” paste => reference to SAME asset_id.
+  - Forwarding behaves like link paste: reference to same asset_id.
+- Refcount/reference tracking:
+  - Assets persist while at least one message references them.
+  - When the last reference disappears, the asset is deleted from storage and all public links must become 404 (revoked).
+- Public link strategy must be revocable:
+  - Use tokenized resolver links and short-lived signed storage URLs or proxy streaming.
+  - On deletion, revoke tokens + purge/invalidate caches.
+- Explicitly specify the storage provider abstraction and CDN caching rules.
+
+1.8 Emojis
+- Support standard Unicode emojis and custom server emojis.
+- Unicode emoji rendering must be consistent using Noto-style emojis (do not rely on OS emoji appearance).
+- Custom emojis must be managed per server with appropriate permissions.
+
+1.9 Permissions (Discord-like for human members)
+- Implement Discord-compatible permission model for users/members:
+  - BigInt bitfield permissions (string serialized)
+  - Roles, @everyone
+  - Channel overwrites for everyone, roles, members
+  - ADMINISTRATOR override
+  - Thread semantics (even if threads are later; the permissions system should support it)
+- Use a single permissions.json as source of truth and generate code/constants from it.
+- Provide default roles for simplicity: Owner/Admin/Member, but allow additional roles (do not block future parity).
+
+1.10 Apps/Bots model (IMPORTANT: differs from Discord roles)
+- Bots are treated as “Apps” with system-level rights:
+  - Bots/Apps ALWAYS have all permissions.
+  - You must NOT allow assigning roles to bots.
+  - Control is via app management UI:
+    - install/uninstall
+    - enable/disable slash commands per server
+    - channel scopes/subscriptions (which channels the app reads)
+    - audit logs of app management actions
+- Apps are bound to:
+  - a User account OR
+  - an Organization (with at least one member; includes roles + audit log)
+- Slash commands ONLY:
+  - Commands MUST start with “/”.
+  - No custom prefix commands like %help.
+  - If multiple apps provide /help, client must show a selection UI to choose which app’s /help to invoke.
+
+1.11 Official Discord Sync App (MVP scope fixed)
+- A first-party “Discord Sync App” must exist from the beginning to ease migration.
+- MVP behavior:
+  - Bidirectional syncing
+  - Text messages only
+  - Basic chat only (no threads)
+  - Standard Unicode emojis only (on TwoPointO side, render Noto-style)
+  - NO attachments
+  - NO commands/interactions
+- The sync runs as a bridge agent started by admins on their own hardware (Docker/installer).
+- Document Discord API constraints (rate limits, intents, and message content privileged intent risk).
+- Provide a clean mapping model (channel mapping + message id correlation) and backoff/retry strategy.
+
+=========================================================
+2) PHASE 0 OUTPUT (FILES TO CREATE)
+=========================================================
+
+2.1 Create /CLAUDE.md
+- Include the working style rules and a short “hard constraints” summary.
+- Keep it concise. Reference @prompts/twopointo_phase0.txt as the source of truth.
+
+2.2 Create /prompts/twopointo_phase0.txt
+- (This file) should exist, version-controlled.
+
+2.3 Create /docs/ (each as Markdown)
+1) VISION.md
+2) FEATURE_CHECKLIST.md
+   - Create a comprehensive Discord-like feature inventory, grouped by areas (chat, channels, threads, roles, moderation, discovery, voice/video, streaming, notifications, presence, profiles, security, accessibility, localization, integrations, audit logs, data export, etc.).
+   - Mark each feature MUST/SHOULD/COULD and explicitly include every requirement from this prompt.
+3) ARCHITECTURE_OVERVIEW.md
+4) PROTOCOL_AND_API.md
+5) SECURITY.md (threat model + mitigations + abuse/prompt-injection notes)
+6) DIRECTORY_AND_KYC.md
+7) SELF_HOSTING_AND_COMPLIANCE.md
+8) CONNECTIVITY_AND_EDGE_PROXY.md (reverse tunnel, routing, enforcement, failure modes)
+9) SIGNED_MIRRORS.md (design of signed mirrors + quorum/caching rules)
+10) E2EE_DMS.md (protocol outline, device management, receipts, banners)
+11) SEARCH.md
+12) MEDIA_AND_STORAGE.md (asset model, deletion, resolver, caching, storage)
+13) EMOJIS.md
+14) PERMISSIONS.md (algorithm; storage; API; UI implications)
+15) APPS_AND_COMMANDS.md
+16) DISCORD_SYNC_APP.md (bridge architecture, mapping, constraints, MVP)
+17) WEB_CLIENT_STRATEGY.md (only web client; state model; realtime; UI sections)
+18) MILESTONES.md (MVP -> v1 roadmap; with clear cuts)
+19) TECH_STACK.md (decision matrix; stability criteria; self-host friendliness)
+
+2.4 Create /ADR/ with template + ADRs
+- ADR-TEMPLATE.md
+- ADR-0001 Tech Stack
+- ADR-0002 Realtime gateway/event model
+- ADR-0003 Permissions and overwrites (Discord-like)
+- ADR-0004 Media SFU/TURN strategy (self-host only, operator-managed)
+- ADR-0005 E2EE DMs + receipts + DM search strategy
+- ADR-0006 Public asset links + refcount + hard deletion
+- ADR-0007 Discovery + KYC + data minimization
+- ADR-0008 Apps/Bots model (system rights, no bot roles, slash-only)
+- ADR-0009 Edge proxy + reverse tunnel connectivity
+- ADR-0010 Signed mirrors (quorum + caching + monotonic versioning)
+- ADR-0011 Discord sync app MVP constraints (text-only)
+
+=========================================================
+3) SPECIFIC CONTENT REQUIREMENTS FOR THE DOCS
+=========================================================
+- Include concrete data models (tables/entities) for:
+  - User, Session, 2FA, Organization, OrgMember
+  - Server, ServerOperator (KYC status), Channel, Message, DMThread
+  - Asset, MessageAssetRef, AssetShareToken
+  - App, AppVersion, AppInstall, AppCommand, AppSubscription, AuditLogEvent
+  - Report, OperatorContactChannel
+  - ComplianceState (release_id, last_seen, grace_deadline)
+- Include concrete API endpoint sketches:
+  - Identity (register/login/2fa)
+  - Directory (search, listing, invite resolve)
+  - Server core (channels/messages)
+  - Realtime gateway event types
+  - Asset resolver endpoint
+  - Apps command registration + invocation
+  - Reports/contact operator flows
+- Define failure modes and degraded-mode behavior:
+  - Identity down (no new logins; cached token verification)
+  - Edge down (control plane impact; describe what fails)
+  - Mirrors down (use last-known-good cache + TTL/grace)
+  - Tunnel drop (reconnect/backoff; session resumption)
+  - 7-day update enforcement during outages (cached manifests + explicit grace policy)
+- For signed mirrors:
+  - Define signature format (e.g., Ed25519), key rotation, snapshot versioning, monotonic rules, cache TTL, multi-mirror validation.
+- For assets:
+  - Define refcounting, deletion workflow, cache invalidation, and 404 behavior guarantees.
+  - Explicitly map “OS paste vs link paste vs forward”.
+- For media:
+  - Define how self-hosted SFU and TURN are deployed and discovered.
+  - No Twopointo managed TURN/relay for self-hosted; everything operator-managed.
+- For permissions:
+  - Define algorithm precisely with examples.
+- For apps:
+  - Define channel subscriptions (apps have rights but must be scoped by admin via subscriptions).
+  - Define slash command conflict selection UI behavior.
+- For Discord sync:
+  - Define minimal mapping and message ID correlation.
+  - Text-only, no threads, no attachments.
+
+=========================================================
+4) EXECUTION INSTRUCTIONS
+=========================================================
+- Create the directories and files exactly as specified.
+- Populate each document with high-quality, structured content.
+- Keep docs consistent with each other (same terms, same IDs, same flows).
+- Do NOT implement the full system yet. Phase 0 is only docs and ADRs.
+- Output the file tree at the end and a short “next steps” list for Phase 1.
+
+Start now.
+

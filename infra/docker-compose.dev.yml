@@ -1,0 +1,149 @@
+
+# Development environment for twopointo.
+# Starts: Postgres 16, Redis 7, NATS JetStream, MinIO, runs DB migrations,
+# and optionally the three Go services (identity, official, edge).
+#
+# Usage (infra only):    docker compose -f infra/docker-compose.dev.yml up -d
+# Usage (all services):  docker compose -f infra/docker-compose.dev.yml --profile app up -d
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: twopointo
+      POSTGRES_USER: twopointo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devpassword}
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./volumes/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U twopointo"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - ./volumes/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  nats:
+    image: nats:2.10-alpine
+    ports:
+      - "4222:4222"
+      - "8222:8222"  # monitoring
+    command: ["-js", "-m", "8222"]
+    volumes:
+      - ./volumes/nats:/data
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-twopointo}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-devpassword}
+      MINIO_API_CORS_ALLOW_ORIGIN: "http://localhost:5173"
+    ports:
+      - "9000:9000"
+      - "9001:9001"  # MinIO console
+    volumes:
+      - ./volumes/minio:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Runs DB migrations once and exits.
+  migrate:
+    image: migrate/migrate:v4.19.1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./migrations:/migrations
+    command:
+      - "-path=/migrations"
+      - "-database=postgres://twopointo:${POSTGRES_PASSWORD:-devpassword}@postgres:5432/twopointo?sslmode=disable"
+      - "up"
+    restart: on-failure
+
+  # ── Application services (opt-in via --profile app) ──────────────────────────
+
+  identity:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: Dockerfile.identity
+    environment:
+      IDENTITY_ADDR: ":8081"
+      DATABASE_URL: "postgres://twopointo:${POSTGRES_PASSWORD:-devpassword}@postgres:5432/twopointo?sslmode=disable"
+      REDIS_URL: "redis://redis:6379/0"
+    ports:
+      - "8081:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: on-failure
+
+  official:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: Dockerfile.official
+    environment:
+      OFFICIAL_ADDR: ":8080"
+      DATABASE_URL: "postgres://twopointo:${POSTGRES_PASSWORD:-devpassword}@postgres:5432/twopointo?sslmode=disable"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: on-failure
+
+  edge:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: Dockerfile.edge
+    environment:
+      EDGE_ADDR: ":60420"
+      IDENTITY_URL: "http://identity:8081"
+      OFFICIAL_URL: "http://official:8080"
+    ports:
+      - "60420:60420"
+    depends_on:
+      identity:
+        condition: service_healthy
+      official:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:60420/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: on-failure

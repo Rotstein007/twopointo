@@ -1,0 +1,8 @@
+.env
+bin/
+infra/keys/
+infra/volumes/
+logs/
+.pids/
+infra/docker-compose.override.autogen.yml
+node_modules/
